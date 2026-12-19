@@ -37,20 +37,19 @@ print(f"POSTED_IDS len {len(POSTED_IDS)} max {max(POSTED_IDS) if POSTED_IDS else
 print(f"THREADS_TOKEN={'yes' if THREADS_TOKEN else 'NO'}")
 print(f"GH_SECRETS_TOKEN={'yes' if GH_SECRETS_TOKEN else 'NO'}")
 
-def github_headers(token):
+def gh_headers(token):
     return {
         "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.【entity-github¦canonical_name=GitHub】+json",
-        "X-【entity-GitHub¦canonical_name=GitHub】-Api-Version": "2022-11-28",
+        "Accept": "application/json",
     }
 
-def push_file_to_github(path, content):
+def push_file(path, content):
     if not GITHUB_TOKEN:
         print(f"No GITHUB_TOKEN, {path} не отправлен")
         return False
     try:
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{path}"
-        headers = github_headers(GITHUB_TOKEN)
+        headers = gh_headers(GITHUB_TOKEN)
         r = requests.get(url, headers=headers, timeout=10)
         sha = r.json().get("sha") if r.status_code == 200 else None
         data = {
@@ -61,21 +60,21 @@ def push_file_to_github(path, content):
         if sha:
             data["sha"] = sha
         r = requests.put(url, headers=headers, json=data, timeout=15)
-        print(f"【entity-GitHub¦canonical_name=GitHub】 push {path}: {r.status_code}")
+        print(f"GH push {path}: {r.status_code}")
         return r.status_code in (200, 201)
     except Exception as e:
-        print(f"【entity-GitHub¦canonical_name=GitHub】 push {path} error: {repr(e)}")
+        print(f"GH push {path} error: {repr(e)}")
         return False
 
-def update_github_secret(name, value):
+def update_secret(name, value):
     if not GH_SECRETS_TOKEN:
-        print("ERROR: No GH_SECRETS_TOKEN, секрет обновить нельзя")
+        print("ERROR: No GH_SECRETS_TOKEN")
         return False
     try:
-        headers = github_headers(GH_SECRETS_TOKEN)
+        headers = gh_headers(GH_SECRETS_TOKEN)
         key_url = f"https://api.github.com/repos/{GITHUB_REPO}/actions/secrets/public-key"
         r = requests.get(key_url, headers=headers, timeout=15)
-        print(f"【entity-GitHub¦canonical_name=GitHub】 public-key: {r.status_code}")
+        print(f"GH public-key: {r.status_code}")
         if r.status_code != 200:
             print(r.text[:500])
             return False
@@ -92,21 +91,17 @@ def update_github_secret(name, value):
         r = requests.put(
             secret_url,
             headers=headers,
-            json={
-                "encrypted_value": encrypted_value,
-                "key_id": key_data["key_id"],
-            },
+            json={"encrypted_value": encrypted_value, "key_id": key_data["key_id"]},
             timeout=15,
         )
-        print(f"【entity-GitHub¦canonical_name=GitHub】 update secret {name}: {r.status_code} {r.text[:300]}")
+        print(f"GH update secret {name}: {r.status_code} {r.text[:300]}")
         return r.status_code in (201, 204)
     except Exception as e:
         print(f"Update secret error: {repr(e)}")
         return False
 
-def refresh_threads_token_if_needed():
+def refresh_token_if_needed():
     global THREADS_TOKEN
-
     if not THREADS_TOKEN:
         print("ERROR: No THREADS_TOKEN")
         return
@@ -117,23 +112,19 @@ def refresh_threads_token_if_needed():
     if os.path.exists(TOKEN_STATE_FILE):
         try:
             with open(TOKEN_STATE_FILE, "r", encoding="utf-8") as f:
-                state = json.load(f)
-            last_refresh = datetime.fromisoformat(state["last_refresh"])
+                last_refresh = datetime.fromisoformat(json.load(f)["last_refresh"])
         except Exception as e:
             print(f"token_state read error: {e}")
 
     if last_refresh and now - last_refresh < timedelta(days=7):
-        print(f"Threads token refresh не нужен, последнее продление: {last_refresh}")
+        print(f"Token refresh не нужен, последнее продление: {last_refresh}")
         return
 
     print("Продлеваем Threads token...")
     try:
         r = requests.get(
             "https://graph.threads.net/refresh_access_token",
-            params={
-                "grant_type": "th_refresh_token",
-                "access_token": THREADS_TOKEN,
-            },
+            params={"grant_type": "th_refresh_token", "access_token": THREADS_TOKEN},
             timeout=20,
         )
         print(f"Threads refresh: {r.status_code}")
@@ -143,30 +134,27 @@ def refresh_threads_token_if_needed():
             state = {"last_refresh": now.isoformat()}
             with open(TOKEN_STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(state, f)
-            push_file_to_github(TOKEN_STATE_FILE, json.dumps(state))
+            push_file(TOKEN_STATE_FILE, json.dumps(state))
             return
 
         data = r.json()
         new_token = data.get("access_token")
-        expires_in = data.get("expires_in")
-
         if not new_token:
-            print(f"Threads refresh: нет access_token в ответе {str(data)[:300]}")
+            print(f"Нет access_token в ответе: {str(data)[:300]}")
             return
 
-        print(f"Threads token продлён, expires_in={expires_in}")
+        print(f"Token продлён, expires_in={data.get('expires_in')}")
 
-        if update_github_secret("THREADS_TOKEN", new_token):
+        if update_secret("THREADS_TOKEN", new_token):
             THREADS_TOKEN = new_token
             state = {"last_refresh": now.isoformat()}
             with open(TOKEN_STATE_FILE, "w", encoding="utf-8") as f:
                 json.dump(state, f)
-            push_file_to_github(TOKEN_STATE_FILE, json.dumps(state))
-            print("Новый THREADS_TOKEN сохранён в GitHub Secrets")
+            push_file(TOKEN_STATE_FILE, json.dumps(state))
+            print("Новый THREADS_TOKEN сохранён в Secrets")
         else:
             THREADS_TOKEN = new_token
             print("WARNING: токен продлён, но секрет не обновлён")
-
     except Exception as e:
         print(f"Threads refresh error: {repr(e)}")
 
@@ -193,11 +181,10 @@ def should_skip(text):
         return True
     return low.strip().startswith("место:")
 
-def format_text_threads(text, mid):
+def format_text(text, mid):
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", text.strip()) if p.strip()]
     if not paragraphs:
         return ""
-
     title = paragraphs[0]
     first = paragraphs[1] if len(paragraphs) > 1 else ""
     channel = SOURCE_CHANNEL.replace("@", "").strip()
@@ -216,10 +203,9 @@ def format_text_threads(text, mid):
     result = f"{title}\n\n{more}"
     if len(result) <= 500:
         return result
-
     return f"{title[:500 - len(more) - 5].rsplit(' ', 1)[0]}...\n\n{more}"
 
-def upload_to_public_host(tg_url):
+def upload_image(tg_url):
     try:
         r = requests.get(tg_url, timeout=15)
         if r.status_code != 200 or len(r.content) < 1000:
@@ -243,7 +229,6 @@ def upload_to_public_host(tg_url):
                 return r.text.strip()
         except Exception as e:
             print(f"Image upload error: {repr(e)}")
-
     return tg_url
 
 def post_to_threads(text, tg_img=None, pub_img=None):
@@ -291,10 +276,9 @@ def post_to_threads(text, tg_img=None, pub_img=None):
                 return r2.json()
         except Exception as e:
             print(f"Threads request error: {repr(e)}")
-
     return None
 
-def fetch_last_channel_posts(n=20):
+def fetch_posts(n=20):
     channel = SOURCE_CHANNEL.replace("@", "").strip()
     r = requests.get(
         f"https://t.me/s/{channel}",
@@ -307,7 +291,6 @@ def fetch_last_channel_posts(n=20):
 
     posts = []
     wraps = re.split(r'<div class="tgme_widget_message_wrap[^"]*">', r.text)
-
     for wrap in wraps:
         match = re.search(rf'data-post="{re.escape(channel)}/(\d+)"', wrap)
         if not match:
@@ -325,7 +308,6 @@ def fetch_last_channel_posts(n=20):
             re.search(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', wrap, re.DOTALL)
             or re.search(r'<div class="tgme_widget_message_caption[^"]*"[^>]*>(.*?)</div>', wrap, re.DOTALL)
         )
-
         text = ""
         if text_match:
             raw = re.sub(r"<br\s*/?>", "\n", text_match.group(1))
@@ -347,16 +329,16 @@ def fetch_last_channel_posts(n=20):
 
 def push_posted():
     with open(POSTED_FILE, "r", encoding="utf-8") as f:
-        push_file_to_github(POSTED_FILE, f.read())
+        push_file(POSTED_FILE, f.read())
 
 def main():
-    refresh_threads_token_if_needed()
+    refresh_token_if_needed()
 
     if not is_working_hours():
         print(f"Вне графика {WORK_START_HOUR}-{WORK_END_HOUR}, skip")
         return
 
-    posts = fetch_last_channel_posts(20)
+    posts = fetch_posts(20)
     print(f"Fetched {len(posts)} posts: {[p['id'] for p in posts]}")
     if not posts:
         return
@@ -378,7 +360,6 @@ def main():
 
         mid = post["id"]
         raw_text = post["text"] or ""
-
         if mid in POSTED_IDS:
             continue
 
@@ -402,9 +383,8 @@ def main():
             changed = True
             continue
 
-        text = format_text_threads(raw_text, mid)
-        public_image = upload_to_public_host(post["photo"]) if post.get("photo") else None
-
+        text = format_text(raw_text, mid)
+        public_image = upload_image(post["photo"]) if post.get("photo") else None
         print(f"{mid}: Posting photo={bool(post.get('photo'))}")
         result = post_to_threads(text, post.get("photo"), public_image)
 
@@ -418,7 +398,6 @@ def main():
 
     if changed:
         push_posted()
-
     print(f"Done added {added} skipped_video {skipped_video} skipped_photo {skipped_photo}")
 
 if __name__ == "__main__":
